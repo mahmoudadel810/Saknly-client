@@ -20,12 +20,16 @@ import EditNoteOutlined from "@mui/icons-material/EditNoteOutlined";
 import OpenInFullRounded from "@mui/icons-material/OpenInFullRounded";
 import BedOutlined from "@mui/icons-material/BedOutlined";
 import PlaceOutlined from "@mui/icons-material/PlaceOutlined";
+import CheckCircleOutlineRounded from "@mui/icons-material/CheckCircleOutlineRounded";
+import ErrorOutlineRounded from "@mui/icons-material/ErrorOutlineRounded";
+import NotificationsActiveOutlined from "@mui/icons-material/NotificationsActiveOutlined";
+import SendOutlined from "@mui/icons-material/SendOutlined";
 import { visuallyHidden } from "@/shared/ui/a11y";
 import { canOptimize } from "@/shared/ui/PropertyCard";
 import { formatNumber, formatPrice } from "@/shared/ui/Price";
 import { useRotatingPrompts } from "./prompts";
 import { useSpeechInput } from "./useSpeechInput";
-import { MAX_QUESTION, useAssistantChat, type Attachment, type ChatMessage, type ListingCard } from "./useAssistantChat";
+import { MAX_QUESTION, useAssistantChat, type Approval, type Attachment, type ChatMessage, type ListingCard } from "./useAssistantChat";
 
 /** The assistant's mark: white on a deep teal gradient, the same in light and dark mode. */
 export const AI_GRADIENT = "linear-gradient(135deg, #0A4A44 0%, #0E5E57 45%, #1A7F73 100%)";
@@ -242,6 +246,8 @@ export function AssistantConversation({
             message={msg}
             streaming={chat.busy && i === chat.messages.length - 1 && msg.role === "bot"}
             status={i === chat.messages.length - 1 ? chat.status : null}
+            onDecide={(decision) => chat.decide(msg.id, decision)}
+            canDecide={!chat.busy}
           />
         ))}
 
@@ -261,9 +267,11 @@ export function AssistantConversation({
             <Typography variant="body2" sx={{ color: "error.main" }}>
               {chat.failed.message}
             </Typography>
-            <Button size="small" onClick={() => chat.failed && send(chat.failed.question, { retry: true })} sx={{ mt: 0.5 }}>
-              أعد إرسال السؤال
-            </Button>
+            {chat.failed.question && (
+              <Button size="small" onClick={() => chat.failed && send(chat.failed.question, { retry: true })} sx={{ mt: 0.5 }}>
+                أعد إرسال السؤال
+              </Button>
+            )}
           </Box>
         )}
       </Box>
@@ -382,7 +390,19 @@ export function AssistantConversation({
   );
 }
 
-function MessageView({ message, streaming, status }: { message: ChatMessage; streaming: boolean; status: string | null }) {
+function MessageView({
+  message,
+  streaming,
+  status,
+  onDecide,
+  canDecide,
+}: {
+  message: ChatMessage;
+  streaming: boolean;
+  status: string | null;
+  onDecide: (decision: "approve" | "reject") => void;
+  canDecide: boolean;
+}) {
   const mine = message.role === "user";
   if (mine) {
     return (
@@ -412,7 +432,7 @@ function MessageView({ message, streaming, status }: { message: ChatMessage; str
     <Box sx={{ display: "flex", gap: 1, alignItems: "flex-start", maxWidth: "100%", ...motion({ animation: `${fadeUp} .25s ease both` }) }}>
       <AssistantAvatar size={28} />
       <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }}>
-        {(message.text || !message.attachments.length) && (
+        {(message.text || (!message.attachments.length && !message.approval)) && (
           <Box
             sx={{
               alignSelf: "flex-start",
@@ -448,7 +468,102 @@ function MessageView({ message, streaming, status }: { message: ChatMessage; str
         {message.attachments.map((a, i) => (
           <AttachmentView key={i} attachment={a} />
         ))}
+        {message.approval && <ApprovalCard approval={message.approval} onDecide={onDecide} disabled={!canDecide} />}
       </Box>
+    </Box>
+  );
+}
+
+/** What the assistant wants to do, in words, before the user approves it. */
+function describeAction(action: Approval["actions"][number]) {
+  const a = action.args ?? {};
+  if (action.name === "send_inquiry") {
+    return {
+      icon: <SendOutlined fontSize="small" />,
+      title: "إرسال رسالة لصاحب العقار",
+      body: typeof a.message === "string" ? a.message : "",
+      note: "هتتبعت باسمك وإيميلك ورقم تليفونك المسجلين في حسابك.",
+    };
+  }
+  if (action.name === "save_search") {
+    const filters = [
+      a.category === "rent" ? "إيجار" : a.category === "sale" ? "بيع" : a.category === "student" ? "سكن طلاب" : null,
+      typeof a.type === "string" ? a.type : null,
+      typeof a.city === "string" ? a.city : typeof a.governorate === "string" ? a.governorate : null,
+      typeof a.maxPrice === "number" ? `حتى ${formatNumber(a.maxPrice)} ج.م` : null,
+      typeof a.minBedrooms === "number" ? `${formatNumber(a.minBedrooms)}+ غرف` : null,
+      typeof a.query === "string" ? `«${a.query}»` : null,
+    ].filter(Boolean);
+    return {
+      icon: <NotificationsActiveOutlined fontSize="small" />,
+      title: `حفظ تنبيه بحث${typeof a.name === "string" ? `: ${a.name}` : ""}`,
+      body: filters.join(" · "),
+      note: "هيوصلك إيميل لما يتنشر عقار مطابق، وتقدر توقفه في أي وقت.",
+    };
+  }
+  return { icon: <AutoAwesome fontSize="small" />, title: action.name, body: "", note: "" };
+}
+
+function ApprovalCard({ approval, onDecide, disabled }: { approval: Approval; onDecide: (d: "approve" | "reject") => void; disabled: boolean }) {
+  const titleId = useId();
+  const decided = approval.state === "approved" || approval.state === "rejected";
+  return (
+    <Box
+      role="group"
+      aria-labelledby={titleId}
+      sx={{
+        alignSelf: "stretch",
+        border: 1,
+        borderColor: decided ? "divider" : "color-mix(in srgb, var(--c-primary) 45%, var(--c-border))",
+        borderRadius: "var(--r-inner)",
+        bgcolor: "var(--c-surface)",
+        p: 1.5,
+        display: "flex",
+        flexDirection: "column",
+        gap: 1,
+      }}
+    >
+      <Typography id={titleId} variant="caption" sx={{ fontWeight: 700, color: "text.secondary" }}>
+        المساعد محتاج موافقتك قبل ما ينفّذ
+      </Typography>
+      {approval.actions.map((action, i) => {
+        const d = describeAction(action);
+        return (
+          <Box key={i} sx={{ display: "flex", gap: 1, alignItems: "flex-start" }}>
+            <Box aria-hidden sx={{ color: "primary.main", mt: "2px" }}>{d.icon}</Box>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="body2" sx={{ fontWeight: 700 }}>{d.title}</Typography>
+              {d.body && (
+                <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: "text.primary", mt: 0.25 }}>
+                  {d.body}
+                </Typography>
+              )}
+              {d.note && <Typography variant="caption" sx={{ color: "text.secondary" }}>{d.note}</Typography>}
+            </Box>
+          </Box>
+        );
+      })}
+      {decided ? (
+        <Typography variant="caption" role="status" sx={{ fontWeight: 700, color: approval.state === "approved" ? "success.main" : "text.secondary" }}>
+          {approval.state === "approved" ? "وافقت على الطلب" : "رفضت الطلب"}
+        </Typography>
+      ) : (
+        <Box sx={{ display: "flex", gap: 1 }}>
+          <Button
+            size="small"
+            variant="contained"
+            disableElevation
+            disabled={disabled || approval.state === "sending"}
+            onClick={() => onDecide("approve")}
+            sx={{ background: AI_GRADIENT, color: "#fff", fontWeight: 700 }}
+          >
+            {approval.state === "sending" ? "جارٍ التنفيذ…" : "موافق، نفّذ"}
+          </Button>
+          <Button size="small" variant="outlined" disabled={disabled || approval.state === "sending"} onClick={() => onDecide("reject")}>
+            لا، شكراً
+          </Button>
+        </Box>
+      )}
     </Box>
   );
 }
@@ -612,6 +727,33 @@ function AttachmentView({ attachment }: { attachment: Attachment }) {
         <Typography variant="caption" color="text.secondary" component="p" sx={{ mt: 1 }}>
           بالجنيه{unit}، من {formatNumber(attachment.count)} إعلان منشور على سكنلي.
         </Typography>
+      </Box>
+    );
+  }
+  if (attachment.type === "action_result") {
+    const label = attachment.action === "send_inquiry"
+      ? attachment.ok ? `اتبعتت رسالتك لصاحب «${attachment.propertyTitle ?? "العقار"}»` : "ماقدرناش نبعت الرسالة"
+      : attachment.ok ? `اتحفظ تنبيه البحث «${attachment.name ?? ""}»` : "ماقدرناش نحفظ التنبيه";
+    return (
+      <Box
+        role="status"
+        sx={{
+          alignSelf: "flex-start",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 0.75,
+          px: 1.25,
+          py: 0.5,
+          borderRadius: "999px",
+          border: 1,
+          borderColor: attachment.ok ? "color-mix(in srgb, var(--c-success, #2e7d32) 45%, var(--c-border))" : "divider",
+          color: attachment.ok ? "success.main" : "error.main",
+          fontSize: "0.8125rem",
+          fontWeight: 600,
+        }}
+      >
+        {attachment.ok ? <CheckCircleOutlineRounded fontSize="small" aria-hidden /> : <ErrorOutlineRounded fontSize="small" aria-hidden />}
+        {label}
       </Box>
     );
   }

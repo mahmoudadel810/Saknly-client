@@ -23,9 +23,14 @@ export type ListingCard = {
 export type Attachment =
   | { type: "listings"; items: ListingCard[] }
   | { type: "prices"; category: string; propertyType: string | null; place: string | null; count: number; min: number; median: number; max: number }
-  | { type: "listing_draft"; draft: Record<string, unknown>; missing: string[] };
+  | { type: "listing_draft"; draft: Record<string, unknown>; missing: string[] }
+  | { type: "action_result"; action: string; ok: boolean; propertyId?: string; propertyTitle?: string | null; name?: string };
 
-export type ChatMessage = { id: number; role: "user" | "bot"; text: string; attachments: Attachment[] };
+/** An action the assistant proposed (send_inquiry, save_search) and waits for the user to approve. */
+export type ProposedAction = { name: string; args: Record<string, unknown> };
+export type Approval = { actions: ProposedAction[]; state: "pending" | "sending" | "approved" | "rejected" };
+
+export type ChatMessage = { id: number; role: "user" | "bot"; text: string; attachments: Attachment[]; approval?: Approval };
 
 /** What the assistant is doing, by tool (server/modules/agent/tools.js). */
 const TOOL_STATUS: Record<string, string> = {
@@ -36,6 +41,8 @@ const TOOL_STATUS: Record<string, string> = {
   search_help: "يبحث في مركز المساعدة…",
   update_listing_draft: "يجهّز مسودة إعلانك…",
   show_listing_draft: "يجهّز مسودة إعلانك…",
+  send_inquiry: "يجهّز رسالتك للمالك…",
+  save_search: "يجهّز تنبيه البحث…",
 };
 const THINKING = "يفكر في سؤالك…";
 const UNAVAILABLE = "المساعد غير متاح الآن. حاول مرة أخرى بعد قليل.";
@@ -137,19 +144,18 @@ export function useAssistantChat() {
     patchBot(botId, (m) => ({ ...m, text: answer }));
   };
 
-  const askAgent = async (question: string, botId: number, signal: AbortSignal) => {
+  /** Streams one agent turn into the bot message `botId`: a new message, or the rest of an approved turn. */
+  const streamTurn = async (path: string, body: Record<string, unknown>, signal: AbortSignal) => {
     threadId.current ??= currentThreadId();
-    const res = await fetch(`${API_URL}/agent/chat/stream`, {
+    return fetch(`${API_URL}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...authHeader() },
-      body: JSON.stringify({ threadId: threadId.current, message: question, language: "ar" }),
+      body: JSON.stringify({ threadId: threadId.current, language: "ar", ...body }),
       signal,
     });
-    // No agent on this server (not deployed, or no model configured): use the original endpoint from now on
-    if (res.status === 404 || res.status === 405 || res.status === 503) {
-      legacy.current = true;
-      return askLegacy(question, botId);
-    }
+  };
+
+  const readTurn = async (res: Response, botId: number) => {
     if (!res.ok || !res.body) {
       const body = await res.json().catch(() => null);
       const message = res.status < 500 && typeof body?.message === "string" ? body.message : UNAVAILABLE;
@@ -158,6 +164,7 @@ export function useAssistantChat() {
 
     let streamed = "";
     let gotAttachments = false;
+    let waitsForApproval = false;
     await readEvents(res.body, (event, data) => {
       const d = data as Record<string, unknown>;
       if (event === "token" && typeof d.text === "string") {
@@ -169,6 +176,10 @@ export function useAssistantChat() {
       } else if (event === "attachment" && d && typeof d.type === "string") {
         gotAttachments = true;
         patchBot(botId, (m) => ({ ...m, attachments: withAttachment(m.attachments, d as Attachment) }));
+      } else if (event === "approval" && Array.isArray(d.actions)) {
+        waitsForApproval = true;
+        setStatus(null);
+        patchBot(botId, (m) => ({ ...m, approval: { actions: d.actions as ProposedAction[], state: "pending" } }));
       } else if (event === "done") {
         const reply = typeof d.reply === "string" ? d.reply.trim() : "";
         const attachments = Array.isArray(d.attachments) ? (d.attachments as Attachment[]) : [];
@@ -183,7 +194,17 @@ export function useAssistantChat() {
         throw new ChatError(typeof d.message === "string" ? d.message : UNAVAILABLE);
       }
     });
-    if (!streamed.trim() && !gotAttachments) throw new ChatError(UNAVAILABLE);
+    if (!streamed.trim() && !gotAttachments && !waitsForApproval) throw new ChatError(UNAVAILABLE);
+  };
+
+  const askAgent = async (question: string, botId: number, signal: AbortSignal) => {
+    const res = await streamTurn("/agent/chat/stream", { message: question }, signal);
+    // No agent on this server (not deployed, or no model configured): use the original endpoint from now on
+    if (res.status === 404 || res.status === 405 || res.status === 503) {
+      legacy.current = true;
+      return askLegacy(question, botId);
+    }
+    return readTurn(res, botId);
   };
 
   const send = useCallback(async (raw: string, { retry = false } = {}) => {
@@ -216,6 +237,45 @@ export function useAssistantChat() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy]);
 
+  /**
+   * The user's answer to an action the assistant proposed: approve runs it, reject drops it. Either way the
+   * assistant continues the same turn in a new message.
+   */
+  const decide = useCallback(async (messageId: number, decision: "approve" | "reject") => {
+    const target = messages.find((m) => m.id === messageId);
+    if (busy || !target?.approval || target.approval.state !== "pending") return;
+    setFailed(null);
+    patchBot(messageId, (m) => (m.approval ? { ...m, approval: { ...m.approval, state: "sending" } } : m));
+    const botId = nextId.current++;
+    setMessages((prev) => [...prev, { id: botId, role: "bot", text: "", attachments: [] }]);
+    setBusy(true);
+    setStatus(decision === "approve" ? "ينفّذ طلبك…" : THINKING);
+    const controller = new AbortController();
+    abort.current = controller;
+    try {
+      const res = await streamTurn(
+        "/agent/chat/resume/stream",
+        { decisions: target.approval.actions.map(() => ({ type: decision })) },
+        controller.signal,
+      );
+      await readTurn(res, botId);
+      patchBot(messageId, (m) => (m.approval ? { ...m, approval: { ...m.approval, state: decision === "approve" ? "approved" : "rejected" } } : m));
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setMessages((prev) => prev.filter((m) => !(m.id === botId && !m.text && !m.attachments.length)));
+      // Still pending on the server: the buttons come back so the user can try again
+      patchBot(messageId, (m) => (m.approval ? { ...m, approval: { ...m.approval, state: "pending" } } : m));
+      setFailed({ question: "", message: err instanceof ChatError ? err.message : arabicErrorMessage(err, UNAVAILABLE) });
+    } finally {
+      if (abort.current === controller) {
+        abort.current = null;
+        setBusy(false);
+        setStatus(null);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, messages]);
+
   /** A fresh conversation: stops the current answer and starts a new thread. */
   const reset = useCallback(() => {
     abort.current?.abort();
@@ -227,5 +287,5 @@ export function useAssistantChat() {
     setStatus(null);
   }, []);
 
-  return { messages, busy, status, failed, send, reset };
+  return { messages, busy, status, failed, send, decide, reset };
 }

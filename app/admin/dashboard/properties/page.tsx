@@ -21,6 +21,7 @@ import OpenInNewOutlined from "@mui/icons-material/OpenInNewOutlined";
 import TaskAltOutlined from "@mui/icons-material/TaskAltOutlined";
 import UploadFileOutlined from "@mui/icons-material/UploadFileOutlined";
 import ConfirmDialog from "@/shared/components/ConfirmDialog";
+import AiReviewCell from "@/shared/ui/admin/AiReviewCell";
 import { useToast } from "@/shared/provider/ToastProvider";
 import { api } from "@/shared/services/api";
 import {
@@ -293,6 +294,14 @@ export default function AdminPropertiesPage() {
       cell: (p) => <Price amount={p.price} category={p.category} size="table" />,
       sortable: true,
       sortValue: (p) => p.price,
+    },
+    {
+      id: "aiReview",
+      header: "مراجعة AI",
+      cell: (p) => <AiReviewCell review={p.aiReview} />,
+      sortable: true,
+      // Most worrying first: suggested rejections, then checks, then fine, then not reviewed yet
+      sortValue: (p) => (p.aiReview?.verdict ? { reject_suggested: 0, check: 1, ok: 2 }[p.aiReview.verdict] : 3),
     },
     {
       id: "status",
