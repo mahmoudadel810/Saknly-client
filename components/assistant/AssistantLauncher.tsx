@@ -111,9 +111,12 @@ export default function AssistantLauncher() {
     const hide = () => setTeaser(false);
     window.addEventListener("scroll", hide, { once: true, passive: true });
     window.addEventListener("keydown", hide, { once: true });
+    // Paste and autofill change a field without a key press
+    window.addEventListener("input", hide, { once: true, capture: true });
     return () => {
       window.removeEventListener("scroll", hide);
       window.removeEventListener("keydown", hide);
+      window.removeEventListener("input", hide, { capture: true });
     };
   }, [teaser]);
 

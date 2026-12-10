@@ -64,6 +64,17 @@ const currentThreadId = () => {
 
 class ChatError extends Error {}
 
+/**
+ * Adds an attachment to an answer's list. Listing cards already in the answer are not shown twice (the agent
+ * often searches, then opens one of the results for details): only new cards are kept, and none means none.
+ */
+export const withAttachment = (list: Attachment[], next: Attachment): Attachment[] => {
+  if (next.type !== "listings") return [...list, next];
+  const shown = new Set(list.flatMap((a) => (a.type === "listings" ? a.items.map((item) => item._id) : [])));
+  const items = next.items.filter((item) => !shown.has(item._id) && shown.add(item._id));
+  return items.length ? [...list, { ...next, items }] : list;
+};
+
 /** Server-Sent Events from a fetch body: calls `onEvent` for each complete `event:` / `data:` block. */
 async function readEvents(body: ReadableStream<Uint8Array>, onEvent: (event: string, data: unknown) => void) {
   const reader = body.getReader();
@@ -157,7 +168,7 @@ export function useAssistantChat() {
         setStatus(TOOL_STATUS[d.name] ?? THINKING);
       } else if (event === "attachment" && d && typeof d.type === "string") {
         gotAttachments = true;
-        patchBot(botId, (m) => ({ ...m, attachments: [...m.attachments, d as Attachment] }));
+        patchBot(botId, (m) => ({ ...m, attachments: withAttachment(m.attachments, d as Attachment) }));
       } else if (event === "done") {
         const reply = typeof d.reply === "string" ? d.reply.trim() : "";
         const attachments = Array.isArray(d.attachments) ? (d.attachments as Attachment[]) : [];
@@ -165,7 +176,7 @@ export function useAssistantChat() {
         patchBot(botId, (m) => ({
           ...m,
           text: reply || m.text,
-          attachments: gotAttachments ? m.attachments : attachments,
+          attachments: gotAttachments ? m.attachments : attachments.reduce(withAttachment, [] as Attachment[]),
         }));
         if (reply) streamed = reply;
       } else if (event === "error") {

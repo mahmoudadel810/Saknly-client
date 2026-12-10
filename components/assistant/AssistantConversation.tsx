@@ -476,35 +476,62 @@ function Thinking({ label }: { label: string }) {
   );
 }
 
-/** The model's light Markdown: paragraphs, "-" / "•" / "1." lists and **bold**. Rendered as React text, never HTML. */
+type ListItem = { text: string; children: string[] };
+type Block = { kind: "p" | "h"; text: string } | { kind: "list"; items: ListItem[] };
+
+/**
+ * The model's light Markdown: paragraphs, "#" headings, "-" / "*" / "•" / "1." lists with one nested level,
+ * and **bold**. Rendered as React text, never HTML.
+ */
 function RichText({ text }: { text: string }) {
-  const blocks: { list: boolean; lines: string[] }[] = [];
+  const blocks: Block[] = [];
   for (const raw of text.split("\n")) {
     const line = raw.trimEnd();
     if (/^\s*([-*_])\1{2,}\s*$/.test(line)) continue; // a Markdown rule between sections
-    const item = /^\s*(?:[-*•]|\d+[.)])\s+(.*)$/.exec(line);
-    if (item) {
-      const last = blocks.at(-1);
-      if (last?.list) last.lines.push(item[1]);
-      else blocks.push({ list: true, lines: [item[1]] });
+    const heading = /^\s*#{1,6}\s+(.*)$/.exec(line);
+    const item = /^(\s*)(?:[-*•]|\d+[.)])\s+(.*)$/.exec(line);
+    const last = blocks.at(-1);
+    if (heading) {
+      blocks.push({ kind: "h", text: heading[1] });
+    } else if (item) {
+      const nested = item[1].replace(/\t/g, "  ").length >= 2;
+      if (last?.kind === "list" && nested && last.items.length) last.items.at(-1)!.children.push(item[2]);
+      else if (last?.kind === "list") last.items.push({ text: item[2], children: [] });
+      else blocks.push({ kind: "list", items: [{ text: item[2], children: [] }] });
     } else if (line.trim()) {
-      blocks.push({ list: false, lines: [line] });
+      blocks.push({ kind: "p", text: line.trim() });
     }
   }
+  const listSx = { m: 0, paddingInlineStart: "20px", listStyle: "disc", "& li::marker": { color: "var(--c-primary)" } };
   return (
-    <Box sx={{ typography: "body2", lineHeight: 1.75, "& p": { m: 0 }, "& p + p, & ul + p, & p + ul": { mt: 0.75 } }}>
+    <Box sx={{ typography: "body2", lineHeight: 1.75, "& p": { m: 0 }, "& > * + *": { mt: 0.75 } }}>
       {blocks.map((b, i) =>
-        b.list ? (
-          <Box component="ul" key={i} sx={{ m: 0, paddingInlineStart: "20px", listStyle: "disc", "& li::marker": { color: "var(--c-primary)" } }}>
-            {b.lines.map((l, j) => (
+        b.kind === "list" ? (
+          <Box component="ul" key={i} sx={listSx}>
+            {b.items.map((item, j) => (
               <li key={j}>
-                <Inline text={l} />
+                <Inline text={item.text} />
+                {item.children.length > 0 && (
+                  <Box component="ul" sx={{ ...listSx, listStyle: "circle", mt: 0.25 }}>
+                    {item.children.map((child, k) => (
+                      <li key={k}>
+                        <Inline text={child} />
+                      </li>
+                    ))}
+                  </Box>
+                )}
               </li>
             ))}
           </Box>
+        ) : b.kind === "h" ? (
+          <p key={i}>
+            <strong>
+              <Inline text={b.text} />
+            </strong>
+          </p>
         ) : (
           <p key={i}>
-            <Inline text={b.lines[0]} />
+            <Inline text={b.text} />
           </p>
         ),
       )}
