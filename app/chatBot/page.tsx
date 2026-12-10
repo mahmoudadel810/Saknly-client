@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import Box from "@mui/material/Box";
 import PageBanner from "@/shared/ui/PageBanner";
-import { ChatConversation } from "@/components/ChatbotButton";
+import { AssistantConversation } from "@/components/assistant/AssistantConversation";
 
 export const metadata: Metadata = {
-  title: "مساعد سكنلي",
+  title: "مساعد سكنلي الذكي",
   description: "اسأل مساعد سكنلي عن العقارات المعروضة للبيع والإيجار والسكن الطلابي.",
 };
 
@@ -30,7 +30,7 @@ export default function ChatBotPage() {
             overflow: "hidden",
           }}
         >
-          <ChatConversation showHeader={false} />
+          <AssistantConversation showHeader={false} />
         </Box>
       </Box>
     </Box>

@@ -32,6 +32,9 @@ import PersonOutlineOutlined from "@mui/icons-material/PersonOutlineOutlined";
 import { useAuth } from "@/app/context/AuthContext";
 import { useWishlist } from "@/app/context/WishlistContext";
 import ThemeToggle from "@/shared/ui/ThemeToggle";
+import AutoAwesome from "@mui/icons-material/AutoAwesome";
+import { assistantHiddenOn, openAssistant } from "@/components/assistant/AssistantLauncher";
+import { AI_GRADIENT, AI_SPARK } from "@/components/assistant/AssistantConversation";
 
 type Query = URLSearchParams | null;
 
@@ -169,6 +172,29 @@ export default function Navbar() {
         </Box>
 
         <Box sx={{ display: "flex", alignItems: "center", gap: 1, marginInlineStart: "auto" }}>
+          {!assistantHiddenOn(pathname) && (
+            <Button
+              onClick={() => openAssistant()}
+              aria-haspopup="dialog"
+              aria-label="اسأل مساعد سكنلي الذكي"
+              startIcon={<AutoAwesome sx={{ color: AI_SPARK }} />}
+              sx={{
+                height: 36,
+                px: { xs: 1.25, md: 2 },
+                minWidth: 0,
+                borderRadius: "999px",
+                background: AI_GRADIENT,
+                color: "#fff",
+                fontWeight: 700,
+                whiteSpace: "nowrap",
+                boxShadow: "0 2px 10px rgba(10, 74, 68, .3)",
+                "&:hover": { background: AI_GRADIENT, filter: "brightness(1.12)" },
+                "& .MuiButton-startIcon": { marginInlineEnd: { xs: 0.5, md: 1 } },
+              }}
+            >
+              اسأل AI
+            </Button>
+          )}
           <Button
             component={Link}
             href="/uploadProperty"
