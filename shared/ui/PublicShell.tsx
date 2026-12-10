@@ -4,7 +4,7 @@ import React from "react";
 import { usePathname } from "next/navigation";
 import Navbar from "@/shared/components/Navbar";
 import Footer from "@/shared/components/Footer";
-import ChatbotButton from "@/components/ChatbotButton";
+import AssistantLauncher from "@/components/assistant/AssistantLauncher";
 
 export const isAdminPath = (pathname: string | null) =>
   pathname === "/admin" || Boolean(pathname?.startsWith("/admin/"));
@@ -25,7 +25,7 @@ export default function PublicShell({ children }: { children: React.ReactNode })
       <div id="root" className="relative">
         {children}
       </div>
-      <ChatbotButton />
+      <AssistantLauncher />
       <Footer />
     </>
   );

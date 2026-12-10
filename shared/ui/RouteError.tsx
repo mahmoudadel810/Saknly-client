@@ -18,6 +18,29 @@ export interface RouteErrorProps {
   landmark?: boolean;
 }
 
+const CHUNK_RELOAD_KEY = "saknly.chunk-reload-at";
+
+/**
+ * A script chunk that failed to download: the connection dropped mid-load (ERR_NETWORK_CHANGED) or a new
+ * deploy replaced the old chunks. Re-rendering cannot fix it; reloading the page fetches it again.
+ */
+const isChunkLoadError = (error: Error) =>
+  error.name === "ChunkLoadError" || /Loading (CSS )?chunk [\w-]+ failed|Failed to fetch dynamically imported module/i.test(error.message);
+
+/** Reloads once for a chunk error; a second failure within a minute shows the error instead of looping. */
+const reloadForChunkError = (error: Error) => {
+  if (typeof window === "undefined" || !isChunkLoadError(error)) return false;
+  try {
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY)) || 0;
+    if (Date.now() - last < 60_000) return false;
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+  } catch {
+    return false;
+  }
+  window.location.reload();
+  return true;
+};
+
 /**
  * The body of an app/…/error.tsx boundary: plain Arabic, a retry that re-renders the segment, and a way out.
  * The error itself is logged, never shown (it may hold a stack or a server message).
@@ -32,6 +55,7 @@ export default function RouteError({
   landmark = true,
 }: RouteErrorProps) {
   useEffect(() => {
+    if (reloadForChunkError(error)) return;
     console.error(error);
   }, [error]);
 

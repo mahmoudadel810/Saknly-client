@@ -93,7 +93,8 @@ export default function HeroSection() {
       <Box
         sx={{
           position: "relative",
-          zIndex: 1,
+          // Above the sections below (their cards' own layers): the search results open over them
+          zIndex: 10,
           maxWidth: 1080,
           mx: "auto",
           px: { xs: 2, md: 3 },

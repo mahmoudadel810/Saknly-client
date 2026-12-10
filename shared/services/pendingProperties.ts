@@ -2,6 +2,14 @@ import { queryOptions, type QueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/services/api";
 
 /** A listing waiting for moderation, as GET /properties/pending returns it (the full document). */
+export interface AiReview {
+  verdict: "ok" | "check" | "reject_suggested";
+  summary?: string;
+  issues?: Array<{ code: string; severity: "info" | "check" | "reject"; message: string }>;
+  model?: string;
+  reviewedAt?: string;
+}
+
 export interface PendingProperty {
   _id: string;
   title: string;
@@ -17,6 +25,8 @@ export interface PendingProperty {
   contactInfo?: { name?: string; phone?: string; email?: string };
   createdAt: string;
   category: "sale" | "rent" | "student";
+  /** The server's AI pre-moderation note: advice for the admin, never a decision. Absent until it runs. */
+  aiReview?: AiReview | null;
   owner?: {
     _id: string;
     userName?: string;
