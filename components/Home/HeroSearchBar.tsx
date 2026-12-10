@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import { useRouter } from "next/navigation";
+import axios from "axios";
+import ClickAwayListener from "@mui/material/ClickAwayListener";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import MenuItem from "@mui/material/MenuItem";
@@ -11,6 +13,14 @@ import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import SearchOutlined from "@mui/icons-material/SearchOutlined";
 import { GOVERNORATES, citiesFor } from "@/shared/constants/property";
 import { LISTING_KINDS, listingKindParams, type ListingKind } from "@/shared/ui/listing/listingKind";
+import { api } from "@/shared/services/api";
+import { openAssistant } from "@/components/assistant/AssistantLauncher";
+import HeroSearchResults, { type QuickResult } from "./HeroSearchResults";
+
+/** Rows shown under the bar; the rest are one click away on /properties. */
+const QUICK_LIMIT = 8;
+const QUICK_FIELDS = "title,price,category,type,location,images,bedrooms,area";
+const KIND_PHRASE: Record<ListingKind, string> = { all: "", sale: "للبيع", rent: "للإيجار", student: "سكن طلابي" };
 
 /*
  * One segment of the combined bar (DESIGN-SYSTEM.md v2, "Inputs"): a small label above a borderless value, on
@@ -71,9 +81,10 @@ const dividerSx = {
 
 /**
  * The home search: a white floating panel with the listing kind as tabs on top, then one combined bar —
- * governorate | city | free-text query | "بحث". It opens /properties with the same URL keys the browse filters
- * read (category / isStudentFriendly, location.governorate, location.city, search), so the result page shows
- * the chosen filters as chips. The city list follows the chosen governorate.
+ * governorate | city | free-text query | "بحث". Typing (two letters or more) or "بحث" shows the matches right
+ * under the bar and keeps them in step with every change; from there the visitor opens a listing, all results
+ * on /properties (the same URL keys the browse filters read), or asks the AI assistant. The city list follows
+ * the chosen governorate.
  */
 export default function HeroSearchBar() {
   const router = useRouter();
@@ -81,25 +92,79 @@ export default function HeroSearchBar() {
   const [governorate, setGovernorate] = useState("");
   const [city, setCity] = useState("");
   const [query, setQuery] = useState("");
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [results, setResults] = useState<{ items: QuickResult[]; total: number }>({ items: [], total: 0 });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const resultsId = useId();
+
+  const params = new URLSearchParams(listingKindParams(kind));
+  if (governorate) params.set("location.governorate", governorate);
+  if (city) params.set("location.city", city);
+  const q = query.trim();
+  if (q) params.set("search", q);
+  const filterKey = params.toString();
+
+  // While the results are open, every change refreshes them (debounced; a newer request cancels an older one)
+  useEffect(() => {
+    if (!panelOpen) return;
+    const controller = new AbortController();
+    setLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const quick = new URLSearchParams(filterKey);
+        quick.set("limit", String(QUICK_LIMIT));
+        quick.set("fields", QUICK_FIELDS);
+        const { data } = await api.get(`/properties/allProperties?${quick.toString()}`, { signal: controller.signal });
+        setResults({ items: Array.isArray(data?.data) ? data.data : [], total: Number(data?.pagination?.totalDocs) || 0 });
+        setError(false);
+      } catch (err) {
+        if (axios.isCancel(err)) return;
+        setError(true);
+      }
+      if (!controller.signal.aborted) setLoading(false);
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [filterKey, panelOpen]);
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    const params = new URLSearchParams(listingKindParams(kind));
-    if (governorate) params.set("location.governorate", governorate);
-    if (city) params.set("location.city", city);
-    const q = query.trim();
-    if (q) params.set("search", q);
-    const qs = params.toString();
-    router.push(qs ? `/properties?${qs}` : "/properties");
+    setPanelOpen(true);
+  };
+
+  const showAll = () => router.push(filterKey ? `/properties?${filterKey}` : "/properties");
+
+  const askAssistant = () => {
+    const place = city || governorate;
+    const prompt = [q || (kind === "student" ? "" : "عقارات"), KIND_PHRASE[kind], place ? `في ${place}` : ""].filter(Boolean).join(" ");
+    setPanelOpen(false);
+    openAssistant(prompt);
   };
 
   return (
+    <ClickAwayListener
+      onClickAway={(event) => {
+        // The governorate and city menus open in a portal: choosing from them is not leaving the search
+        if ((event.target as Element | null)?.closest?.(".MuiPopover-root, .MuiMenu-root")) return;
+        setPanelOpen(false);
+      }}
+    >
     <Box
       component="form"
       role="search"
       aria-label="البحث عن عقار"
       onSubmit={handleSubmit}
+      onKeyDown={(event: React.KeyboardEvent) => {
+        if (event.key === "Escape" && panelOpen) {
+          event.stopPropagation();
+          setPanelOpen(false);
+        }
+      }}
       sx={{
+        position: "relative",
         bgcolor: "background.paper",
         borderRadius: "var(--r-card)",
         boxShadow: "0 2px 6px rgba(10, 20, 20, 0.08), 0 24px 48px rgba(10, 20, 20, 0.18)",
@@ -201,9 +266,20 @@ export default function HeroSearchBar() {
             label="كلمة البحث"
             type="search"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              if (event.target.value.trim().length >= 2) setPanelOpen(true);
+            }}
             placeholder="مثال: شقة قريبة من الجامعة"
-            slotProps={{ htmlInput: { maxLength: 100, enterKeyHint: "search" } }}
+            autoComplete="off"
+            slotProps={{
+              htmlInput: {
+                maxLength: 100,
+                enterKeyHint: "search",
+                "aria-controls": panelOpen ? resultsId : undefined,
+                "aria-expanded": panelOpen,
+              },
+            }}
           />
         </Box>
 
@@ -217,6 +293,21 @@ export default function HeroSearchBar() {
           بحث
         </Button>
       </Box>
+
+      {panelOpen && (
+        <HeroSearchResults
+          id={resultsId}
+          loading={loading}
+          error={error}
+          items={results.items}
+          total={results.total}
+          query={q}
+          onClose={() => setPanelOpen(false)}
+          onShowAll={showAll}
+          onAskAssistant={askAssistant}
+        />
+      )}
     </Box>
+    </ClickAwayListener>
   );
 }
